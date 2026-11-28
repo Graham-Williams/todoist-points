@@ -3,6 +3,7 @@ import { formatPoints, formatSignedPoints } from "@/lib/points";
 import DashboardRefresh from "./DashboardRefresh";
 import EarningControls from "./EarningControls";
 import BalanceCard from "./BalanceCard";
+import LocalTime from "./LocalTime";
 
 export const dynamic = "force-dynamic";
 
@@ -54,14 +55,21 @@ export default function DashboardPage() {
                     loss ? "bg-rose-950/40" : ""
                   }`}
                 >
-                  <span className="flex min-w-0 flex-wrap items-center gap-2">
-                    {loss && (
-                      <span className="shrink-0 rounded-full border border-rose-700 bg-rose-900/60 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-rose-200">
-                        Loss
-                      </span>
-                    )}
-                    <span className="min-w-0 break-words text-sm text-slate-200">{e.title}</span>
-                  </span>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {loss && (
+                        <span className="shrink-0 rounded-full border border-rose-700 bg-rose-900/60 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-rose-200">
+                          Loss
+                        </span>
+                      )}
+                      <span className="min-w-0 break-words text-sm text-slate-200">{e.title}</span>
+                    </div>
+                    {/* When it happened: the Todoist completion time for a
+                        task, else when it was awarded or ticked. */}
+                    <div className="mt-1 whitespace-nowrap text-xs text-slate-500">
+                      <LocalTime value={e.at} />
+                    </div>
+                  </div>
                   <div className="flex items-center gap-3 sm:shrink-0">
                     <span
                       className={`shrink-0 whitespace-nowrap font-semibold ${
@@ -90,9 +98,14 @@ export default function DashboardPage() {
                 key={`${e.kind}-${e.id}`}
                 className="flex items-start justify-between gap-4 px-4 py-3"
               >
-                <span className="min-w-0 break-words text-sm text-slate-200">
-                  {e.description ?? (e.kind === "adjust" ? "Balance adjustment" : "Redemption")}
-                </span>
+                <div className="min-w-0">
+                  <div className="break-words text-sm text-slate-200">
+                    {e.description ?? (e.kind === "adjust" ? "Balance adjustment" : "Redemption")}
+                  </div>
+                  <div className="mt-1 whitespace-nowrap text-xs text-slate-500">
+                    <LocalTime value={e.created_at} />
+                  </div>
+                </div>
                 <span
                   className={`shrink-0 whitespace-nowrap font-semibold ${
                     e.kind === "redeem"
