@@ -26,13 +26,17 @@ export function initSchema(db: Database.Database) {
       points     INTEGER NOT NULL DEFAULT 0
     );
 
+    -- occurred_at: when the earning actually happened (the Todoist completion
+    -- time, ISO UTC); NULL means use created_at. Added after the table
+    -- shipped (see addColumnIfMissing below), so it stays LAST here.
     CREATE TABLE IF NOT EXISTS ledger (
       id          INTEGER PRIMARY KEY AUTOINCREMENT,
       type        TEXT NOT NULL CHECK (type IN ('earn', 'redeem')),
       points      INTEGER NOT NULL,
       source_id   TEXT,
       description TEXT,
-      created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+      created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+      occurred_at TEXT
     );
 
     -- description (optional text shown under the name) was added after the
@@ -151,6 +155,7 @@ export function initSchema(db: Database.Database) {
   addColumnIfMissing(db, "habit_checks", "status", "TEXT NOT NULL DEFAULT 'done'");
   addColumnIfMissing(db, "habits", "penalty", "INTEGER");
   addColumnIfMissing(db, "rewards", "description", "TEXT");
+  addColumnIfMissing(db, "ledger", "occurred_at", "TEXT");
 }
 
 function addColumnIfMissing(

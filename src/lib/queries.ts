@@ -14,6 +14,7 @@ export interface LedgerEntry {
   source_id: string | null;
   description: string | null;
   created_at: string;
+  occurred_at: string | null;
 }
 
 export interface Reward {
@@ -28,10 +29,13 @@ export interface Reward {
 // A recent earning/loss row prepared for display: the ledger id/points plus
 // the clean task title (legacy provenance suffixes stripped, see
 // earningSource.ts). points is signed: a missed-habit penalty is negative.
+// at = when it happened: occurred_at (the Todoist completion time) when
+// recorded, else created_at (when it was awarded or ticked).
 export interface RecentEarning {
   id: number;
   points: number;
   title: string;
+  at: string;
 }
 
 // One row of the dashboard "Spending & adjustments" history: a reward
@@ -81,6 +85,7 @@ export function getStats(): DashboardStats {
     id: e.id,
     points: e.points,
     title: earningTitle(e.description),
+    at: e.occurred_at ?? e.created_at,
   }));
 
   const history = db
@@ -247,8 +252,10 @@ export function getPendingReviewCount(): number {
 }
 
 // Manually award points to a queued completion: record an 'earn' ledger row
-// and drop it from the review queue. The completion stays in
-// processed_completions, so it is never re-queued. Returns the new balance.
+// (occurred_at = the queued completion time, so the dashboard shows when the
+// task was done, not when it was awarded) and drop it from the review queue.
+// The completion stays in processed_completions, so it is never re-queued.
+// Returns the new balance.
 export function awardPendingReview(
   completionId: string,
   points: number
@@ -260,16 +267,18 @@ export function awardPendingReview(
   const tx = db.transaction(() => {
     const row = db
       .prepare(
-        `SELECT content FROM pending_review WHERE completion_id = ?`
+        `SELECT content, completed_at FROM pending_review WHERE completion_id = ?`
       )
-      .get(completionId) as { content: string } | undefined;
+      .get(completionId) as
+      | { content: string; completed_at: string | null }
+      | undefined;
     if (!row) {
       throw new Error("Pending review item not found");
     }
     db.prepare(
-      `INSERT INTO ledger (type, points, source_id, description)
-       VALUES ('earn', ?, ?, ?)`
-    ).run(points, completionId, `${row.content} (manual review)`);
+      `INSERT INTO ledger (type, points, source_id, description, occurred_at)
+       VALUES ('earn', ?, ?, ?, ?)`
+    ).run(points, completionId, `${row.content} (manual review)`, row.completed_at);
     db.prepare(`DELETE FROM pending_review WHERE completion_id = ?`).run(
       completionId
     );
