@@ -84,8 +84,11 @@ export async function POST() {
          (completion_id, content, labels, completed_at, created_at)
        VALUES (?, ?, ?, ?, datetime('now'))`
     );
+    // occurred_at = the Todoist completion time, so the dashboard shows when
+    // the task was done rather than when sync awarded it.
     const insertLedger = db.prepare(
-      `INSERT INTO ledger (type, points, source_id, description) VALUES ('earn', ?, ?, ?)`
+      `INSERT INTO ledger (type, points, source_id, description, occurred_at)
+       VALUES ('earn', ?, ?, ?, ?)`
     );
     // Points set ahead of time, keyed by the ACTIVE task id, which equals the
     // completed item's `id` here (verified 2026-07-08).
@@ -114,7 +117,12 @@ export async function POST() {
           // Pre-assigned: award EXACTLY that value, skip the review queue, and
           // delete the now-stale override in this same transaction. The
           // " (pre-assigned)" suffix is stripped for display (earningTitle).
-          insertLedger.run(override.points, task.id, `${task.content} (pre-assigned)`);
+          insertLedger.run(
+            override.points,
+            task.id,
+            `${task.content} (pre-assigned)`,
+            task.completed_at ?? null
+          );
           deleteOverride.run(task.id);
           preassignedAwarded += 1;
         } else {
