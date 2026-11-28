@@ -99,6 +99,18 @@ test("a pre-assigned task is awarded exactly its points, not queued, and its ove
   assert.equal(q.getStats().recentEarnings[0].title, "Book flights");
 });
 
+test("a pre-assigned award records the Todoist completion time as occurred_at", async () => {
+  getDb().prepare(`INSERT INTO task_point_overrides (task_id, points) VALUES ('t5', 12)`).run();
+  // Todoist sends microseconds and a Z.
+  items = [{ id: "t5", content: "Call the bank", labels: [], completed_at: "2026-11-27T21:05:09.123456Z" }];
+  await POST();
+  assert.deepEqual(getDb().prepare(`SELECT source_id, occurred_at FROM ledger`).all(), [
+    { source_id: "t5", occurred_at: "2026-11-27T21:05:09.123456Z" },
+  ]);
+  const q = await import("../../../lib/queries.ts");
+  assert.equal(q.getStats().recentEarnings[0].at, "2026-11-27T21:05:09.123456Z");
+});
+
 test("re-sync is idempotent for both paths", async () => {
   getDb().prepare(`INSERT INTO task_point_overrides (task_id, points) VALUES ('p', 20)`).run();
   items = [
