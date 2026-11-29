@@ -636,7 +636,7 @@ export default function HabitsPage() {
                                 : status === "missed"
                                 ? "border-rose-700 bg-rose-950/60 text-rose-300 hover:bg-rose-900/60"
                                 : status === "na"
-                                ? "border-slate-600 bg-slate-700 text-slate-300 hover:bg-slate-600"
+                                ? "border-sky-500 bg-sky-700 text-white hover:bg-sky-600"
                                 : `bg-slate-800/40 text-transparent hover:bg-slate-800 ${
                                     isToday ? "border-emerald-800" : "border-slate-700"
                                   }`
@@ -651,9 +651,7 @@ export default function HabitsPage() {
                               </span>
                             </span>
                           ) : status === "na" ? (
-                            <span aria-hidden className="text-[10px] font-semibold tracking-tight">
-                              N/A
-                            </span>
+                            <span aria-hidden>–</span>
                           ) : (
                             <span aria-hidden>{status === "missed" ? "✗" : "✓"}</span>
                           )}
