@@ -13,7 +13,7 @@ interface Habit {
   penalty: number | null; // points lost when marked not done
 }
 
-type Status = "done" | "missed";
+type Status = "done" | "missed" | "na";
 
 interface HabitWeek {
   habits: Habit[];
@@ -26,14 +26,20 @@ interface HabitWeek {
 const DAYS = 7;
 const checkKey = (habitId: number, date: string) => `${habitId}|${date}`;
 
-// A tap cycles blank -> done -> missed -> blank.
+// A tap cycles blank -> done -> missed -> N/A -> blank.
 function nextStatus(current: Status | undefined): Status | null {
   if (current === undefined) return "done";
   if (current === "done") return "missed";
+  if (current === "missed") return "na";
   return null;
 }
 
-const STATUS_WORDS: Record<Status, string> = { done: "done", missed: "not done" };
+const STATUS_WORDS: Record<Status, string> = {
+  done: "done",
+  missed: "not done",
+  na: "not applicable",
+};
+const NA_TOOLTIP = "Not applicable (no points; doesn't count against the bonus)";
 
 // An amount lost, e.g. minus(5) = "−5" (a real minus sign, U+2212).
 const minus = (n: number) => formatPoints(-n);
@@ -422,9 +428,10 @@ export default function HabitsPage() {
 
       <p className="text-sm text-slate-400">
         Tap a day once to mark a habit done (earns its points), again to mark
-        it not done (loses points if the habit has a penalty), and again to
-        clear it. Mark every habit done in a day to earn the bonus
-        too{bonusPoints === 0 ? " (currently off)" : ""}.
+        it not done (loses points if the habit has a penalty), again to mark it
+        N/A for days it doesn&apos;t apply (no points either way), and again to
+        clear it. Mark every habit done in a day (N/A ones aside) to earn the
+        bonus too{bonusPoints === 0 ? " (currently off)" : ""}.
       </p>
 
       {loading && <p className="text-slate-500">Loading…</p>}
@@ -614,7 +621,13 @@ export default function HabitsPage() {
                           disabled={busy}
                           aria-busy={busy}
                           aria-label={`${h.name}, ${weekday} ${day}: ${label}`}
-                          title={status ? label.charAt(0).toUpperCase() + label.slice(1) : undefined}
+                          title={
+                            status === "na"
+                              ? NA_TOOLTIP
+                              : status
+                                ? label.charAt(0).toUpperCase() + label.slice(1)
+                                : undefined
+                          }
                           className={`${CELL} flex items-center justify-center rounded-md border text-lg font-bold transition-colors disabled:cursor-wait disabled:opacity-60 ${
                             status === "done"
                               ? "border-emerald-500 bg-emerald-600 text-white hover:bg-emerald-500"
@@ -622,6 +635,8 @@ export default function HabitsPage() {
                                 ? "border-rose-500 bg-rose-700 text-white hover:bg-rose-600"
                                 : status === "missed"
                                 ? "border-rose-700 bg-rose-950/60 text-rose-300 hover:bg-rose-900/60"
+                                : status === "na"
+                                ? "border-sky-500 bg-sky-700 text-white hover:bg-sky-600"
                                 : `bg-slate-800/40 text-transparent hover:bg-slate-800 ${
                                     isToday ? "border-emerald-800" : "border-slate-700"
                                   }`
@@ -635,6 +650,8 @@ export default function HabitsPage() {
                                 {minus(-pts!)}
                               </span>
                             </span>
+                          ) : status === "na" ? (
+                            <span aria-hidden>–</span>
                           ) : (
                             <span aria-hidden>{status === "missed" ? "✗" : "✓"}</span>
                           )}

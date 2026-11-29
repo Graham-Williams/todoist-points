@@ -384,25 +384,35 @@ test("penalised habit: every transition leaves exactly the new status's value", 
 });
 
 test("cycling cells many times always leaves the balance at the marks' total", () => {
-  h.setBonusPoints(0);
+  // Default bonus (10) stays on: a date earns it iff at least one habit is not
+  // N/A and every non-N/A habit is done.
   const a = penaltyHabit("Floss", 5, 3);
   const b = habit("Read", 7); // no penalty
   const c = penaltyHabit("Run", 4, 9);
   const value: Record<string, Record<string, number>> = {
-    [a]: { done: 5, missed: -3 }, [b]: { done: 7, missed: 0 }, [c]: { done: 4, missed: -9 },
+    [a]: { done: 5, missed: -3, na: 0 }, [b]: { done: 7, missed: 0, na: 0 }, [c]: { done: 4, missed: -9, na: 0 },
   };
   const dates = [D, "2026-11-21", "2026-11-22"];
-  type Mark = "done" | "missed" | null;
-  const states: Mark[] = ["done", "missed", null];
+  type Mark = "done" | "missed" | "na" | null;
+  const states: Mark[] = ["done", "missed", "na", null];
+  // The page's tap cycle: blank -> done -> missed -> N/A -> blank.
+  const cycle = (m: Mark): Mark => (m === null ? "done" : m === "done" ? "missed" : m === "missed" ? "na" : null);
   const current = new Map<string, Mark>();
-  let seed = 12345; // deterministic LCG
-  const rand = (n: number) => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) % n);
+  // Deterministic PRNG (mulberry32). A plain `% n` on a mod-2^31 LCG is
+  // degenerate here (its low bits barely vary), so taps would rarely leave "done".
+  let seed = 12345;
+  const rand = (n: number) => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) % n;
+  };
   for (let i = 0; i < 600; i++) {
     const id = [a, b, c][rand(3)];
     const date = dates[rand(3)];
     // Mostly follow the UI's tap cycle, sometimes jump (or repeat) like a retry.
     const prev = current.get(`${id}|${date}`) ?? null;
-    const next: Mark = rand(4) === 0 ? states[rand(3)] : prev === null ? "done" : prev === "done" ? "missed" : null;
+    const next: Mark = rand(4) === 0 ? states[rand(4)] : cycle(prev);
     h.setHabitStatus(id, date, next);
     current.set(`${id}|${date}`, next);
     let expected = 0;
@@ -412,6 +422,13 @@ test("cycling cells many times always leaves the balance at the marks' total", (
       const v = value[k.split("|")[0]][s];
       expected += v;
       if (v !== 0) expectedRows += 1;
+    }
+    for (const day of dates) {
+      const marks = [a, b, c].map((x) => current.get(`${x}|${day}`) ?? null).filter((m) => m !== "na");
+      if (marks.length > 0 && marks.every((m) => m === "done")) {
+        expected += 10;
+        expectedRows += 1;
+      }
     }
     assert.equal(q.getBalance(), expected, `tap ${i}`);
     assert.equal(ledgerRows().length, expectedRows, `rows after tap ${i}`);
@@ -542,4 +559,118 @@ test("marking a penalised habit missed over HTTP returns the lowered balance", a
   assert.equal((await (await put('{"status":"missed"}')).json()).newBalance, -4);
   const del = await checks.DELETE(new Request("http://localhost"), ctx(String(a), today));
   assert.equal((await del.json()).newBalance, 0);
+});
+
+// ---- N/A marks (habit doesn't apply that day) -------------------------------
+
+test("done -> na removes the earned row; na owns no ledger row; na -> done earns again", () => {
+  h.setBonusPoints(0);
+  const a = habit("Stretch", 5);
+  h.setHabitStatus(a, D, "done");
+  assert.equal(q.getBalance(), 5);
+  const r = h.setHabitStatus(a, D, "na");
+  assert.deepEqual(r, { found: true, status: "na", bonus: false, newBalance: 0 });
+  assert.deepEqual(ledgerRows(), []);
+  assert.deepEqual(checkRow(a), { status: "na", ledger_id: null });
+  assert.deepEqual(h.getHabitWeek(D, D).checks, [{ habit_id: a, date: D, status: "na", points: null }]);
+  h.setHabitStatus(a, D, "na"); // idempotent
+  assert.deepEqual(ledgerRows(), []);
+  const r2 = h.setHabitStatus(a, D, "done");
+  assert.equal(r2.found && r2.newBalance, 5);
+  assert.equal(ledgerRows().length, 1);
+  // blank -> na writes the mark but no ledger row; clearing removes the mark.
+  h.setHabitStatus(a, "2026-11-21", "na");
+  assert.deepEqual(checkRow(a, "2026-11-21"), { status: "na", ledger_id: null });
+  assert.equal(ledgerRows().length, 1);
+  h.setHabitStatus(a, "2026-11-21", null);
+  assert.equal(checkRow(a, "2026-11-21"), undefined);
+  assert.equal(q.getBalance(), 5);
+});
+
+test("penalised missed -> na gives the penalty back", () => {
+  h.setBonusPoints(0);
+  const a = penaltyHabit("Floss", 5, 3);
+  h.setHabitStatus(a, D, "missed");
+  assert.equal(q.getBalance(), -3);
+  const r = h.setHabitStatus(a, D, "na");
+  assert.equal(r.found && r.newBalance, 0);
+  assert.deepEqual(ledgerRows(), []);
+  assert.deepEqual(checkRow(a), { status: "na", ledger_id: null });
+  // ...and tolerates the penalty row already removed from the dashboard.
+  h.setHabitStatus(a, "2026-11-21", "missed");
+  q.deleteEarning(ledgerRows()[0].id);
+  assert.equal(h.setHabitStatus(a, "2026-11-21", "na").found, true);
+  assert.equal(q.getBalance(), 0);
+});
+
+test("bonus: N/A habits are left out; the rest must all be done", () => {
+  const a = habit("Stretch", 5);
+  const b = habit("Read", 7);
+  const c = habit("Run", 4);
+  h.setHabitStatus(a, D, "done");
+  h.setHabitStatus(b, D, "done");
+  // c unmarked blocks it; c missed blocks it.
+  assert.deepEqual(h.getHabitWeek(D, D).bonuses, []);
+  let r = h.setHabitStatus(c, D, "missed");
+  assert.equal(r.found && r.bonus, false);
+  // Marking the unfinished habit N/A awards the bonus.
+  r = h.setHabitStatus(c, D, "na");
+  assert.equal(r.found && r.bonus, true);
+  assert.equal(q.getBalance(), 5 + 7 + 10);
+  assert.deepEqual(h.getHabitWeek(D, D).bonuses, [{ date: D, points: 10 }]);
+  // N/A doesn't stand in for done: a remaining blank/missed habit still blocks.
+  r = h.setHabitStatus(b, D, null);
+  assert.equal(r.found && r.bonus, false);
+  r = h.setHabitStatus(b, D, "missed");
+  assert.equal(r.found && r.bonus, false);
+  r = h.setHabitStatus(b, D, "done");
+  assert.equal(r.found && r.bonus, true);
+  // Toggling N/A back to blank revokes it.
+  r = h.setHabitStatus(c, D, null);
+  assert.equal(r.found && r.bonus, false);
+  assert.equal(q.getBalance(), 5 + 7);
+});
+
+test("bonus: every habit N/A means no bonus", () => {
+  const a = habit("Stretch", 5);
+  const b = habit("Read", 7);
+  h.setHabitStatus(a, D, "na");
+  const r = h.setHabitStatus(b, D, "na");
+  assert.equal(r.found && r.bonus, false);
+  assert.deepEqual(ledgerRows(), []);
+  assert.equal(q.getBalance(), 0);
+  // One done + one N/A is enough.
+  const r2 = h.setHabitStatus(a, D, "done");
+  assert.equal(r2.found && r2.bonus, true);
+  assert.equal(q.getBalance(), 5 + 10);
+  // Back to all N/A revokes it.
+  const r3 = h.setHabitStatus(a, D, "na");
+  assert.equal(r3.found && r3.bonus, false);
+  assert.equal(q.getBalance(), 0);
+});
+
+test("PUT check body accepts status na; GET carries na with points null", async () => {
+  const today = utcDateStr(new Date());
+  const a = habit("Floss", 5, "2000-01-01 00:00:00");
+  const b = habit("Read", 7, "2000-01-01 00:00:00");
+  h.updateHabit(a, { penalty: 4 });
+  const put = (id: number, body: string) =>
+    checks.PUT(new Request("http://localhost", { method: "PUT", body }), ctx(String(id), today));
+  await put(b, '{"status":"done"}');
+  assert.equal((await (await put(a, '{"status":"missed"}')).json()).newBalance, 7 - 4);
+  const res = await put(a, '{"status":"na"}');
+  assert.equal(res.status, 200);
+  // b done + a N/A -> bonus.
+  assert.deepEqual(await res.json(), { ok: true, status: "na", done: false, bonus: true, newBalance: 7 + 10 });
+  for (const bad of ['{"status":"NA"}', '{"status":"n/a"}', '{"status":"skipped"}']) {
+    assert.equal((await put(a, bad)).status, 400, bad);
+  }
+  const week = await (await list.GET(new Request(`http://localhost/api/habits?from=${today}&to=${today}`))).json();
+  assert.deepEqual(
+    week.checks.find((c: { habit_id: number }) => c.habit_id === a),
+    { habit_id: a, date: today, status: "na", points: null }
+  );
+  // DELETE clears an N/A mark.
+  const del = await checks.DELETE(new Request("http://localhost"), ctx(String(a), today));
+  assert.deepEqual(await del.json(), { ok: true, status: null, done: false, bonus: false, newBalance: 7 });
 });

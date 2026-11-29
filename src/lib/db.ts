@@ -123,7 +123,8 @@ export function initSchema(db: Database.Database) {
     -- One row per habit marked on a client-local calendar date (YYYY-MM-DD).
     -- ledger_id is the 'earn' row the mark owns: for status 'done' the
     -- positive row it earned; for status 'missed' the NEGATIVE penalty row
-    -- when the habit had a penalty, else NULL. The row may since have been
+    -- when the habit had a penalty, else NULL; for status 'na' (not
+    -- applicable that day) always NULL. The row may since have been
     -- removed from the dashboard; every transition tolerates that. status was
     -- added later (see addColumnIfMissing), so it stays LAST here.
     CREATE TABLE IF NOT EXISTS habit_checks (
