@@ -6,7 +6,7 @@ import { parseId } from "@/lib/validate";
 type Ctx = { params: Promise<{ id: string; date: string }> };
 
 // PUT marks the habit for the date: optional JSON body { status: "done" |
-// "missed" }; an absent/empty body or an object without `status` means "done"
+// "missed" | "na" }; an absent/empty body or an object without `status` means "done"
 // (backward compatible). DELETE clears the mark (either status). All
 // idempotent. `date` is the client's LOCAL calendar date — the server only
 // bounds it to [server UTC date - 60 days, server UTC date + 1 day].
@@ -53,14 +53,14 @@ async function parseStatus(req: Request): Promise<CheckStatus | null> {
   if (typeof body !== "object" || body === null || Array.isArray(body)) return null;
   const status = (body as { status?: unknown }).status;
   if (status === undefined) return "done";
-  return status === "done" || status === "missed" ? status : null;
+  return status === "done" || status === "missed" || status === "na" ? status : null;
 }
 
 export async function PUT(req: Request, ctx: Ctx) {
   const status = await parseStatus(req);
   if (status === null) {
     return NextResponse.json(
-      { error: 'status must be "done" or "missed"' },
+      { error: 'status must be "done", "missed" or "na"' },
       { status: 400 }
     );
   }

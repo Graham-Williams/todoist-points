@@ -1,6 +1,8 @@
 // Daily habits: mark a habit done for a date to earn its points, or mark it
 // missed, which earns nothing — or, for a habit with a penalty, LOSES that many
-// points; mark every habit done for a date to also earn the all-habits bonus.
+// points — or mark it N/A ('na': the habit doesn't apply that day, so no points,
+// no penalty, and it doesn't count toward the bonus); mark every applicable
+// habit done for a date to also earn the all-habits bonus.
 //
 // Dates are client-local `YYYY-MM-DD` strings (validated by the routes, see
 // src/lib/dates.ts). Habit, penalty and bonus points are ordinary 'earn'
@@ -19,7 +21,9 @@ export const BONUS_POINTS_MAX = 100000;
 export const DEFAULT_BONUS_POINTS = 10;
 const BONUS_KEY = "habit_bonus_points";
 
-export type CheckStatus = "done" | "missed";
+// 'na' = not applicable that day: owns no ledger row and is left out of that
+// date's bonus eligibility.
+export type CheckStatus = "done" | "missed" | "na";
 
 export interface Habit {
   id: number;
@@ -36,7 +40,7 @@ const HABIT_COLS = `id, name, description, points, penalty, created_at`;
 export interface HabitWeek {
   habits: Habit[];
   // points: the signed ledger amount the mark owns (+N done, -N penalty), or
-  // null when it owns none (a penalty-less miss, or a row since removed).
+  // null when it owns none (a penalty-less miss, an N/A, or a row since removed).
   checks: { habit_id: number; date: string; status: CheckStatus; points: number | null }[];
   // Bonus earned per date; points is null if its ledger row was later removed.
   bonuses: { date: string; points: number | null }[];
@@ -222,7 +226,8 @@ export type SetHabitStatusResult =
     };
 
 // Set a habit's mark for a date: "done" (earns its points), "missed" (earns
-// nothing, or loses the habit's penalty when it has one) or null (clear).
+// nothing, or loses the habit's penalty when it has one), "na" (not applicable:
+// no ledger row, and excluded from the bonus) or null (clear).
 //
 // Each mark owns at most one ledger row (habit_checks.ledger_id): the +points
 // row for done, the -penalty row for a penalised miss. Any CHANGE of status
@@ -295,8 +300,9 @@ export function setHabitStatus(
 }
 
 // Award or revoke the all-habits bonus for one date. Eligible habits are the
-// active ones created on or before that date; every one must be marked
-// 'done' (a 'missed' or unmarked habit blocks the bonus). NOTE: created_at is a UTC
+// active ones created on or before that date, minus any marked 'na' for it;
+// at least one must remain and every one must be marked 'done' (a 'missed' or
+// unmarked habit blocks the bonus; all-N/A means no bonus). NOTE: created_at is a UTC
 // timestamp while `date` is the user's local date, so a habit added late in a
 // US evening (already the next day in UTC) is not required for that evening's
 // bonus — a lenient edge, accepted for simplicity. Returns whether a bonus row
@@ -306,11 +312,12 @@ function recomputeBonus(date: string): boolean {
   const { eligible, checked } = db
     .prepare(
       `SELECT COUNT(*) AS eligible,
-              COUNT(c.habit_id) AS checked
+              COUNT(CASE WHEN c.status = 'done' THEN 1 END) AS checked
        FROM habits h
        LEFT JOIN habit_checks c
-         ON c.habit_id = h.id AND c.date = ? AND c.status = 'done'
-       WHERE h.archived_at IS NULL AND date(h.created_at) <= ?`
+         ON c.habit_id = h.id AND c.date = ?
+       WHERE h.archived_at IS NULL AND date(h.created_at) <= ?
+         AND c.status IS NOT 'na'`
     )
     .get(date, date) as { eligible: number; checked: number };
   const allDone = eligible > 0 && checked === eligible;
