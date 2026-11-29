@@ -7,7 +7,7 @@ type Ctx = { params: Promise<{ id: string; date: string }> };
 
 // PUT marks the habit for the date: optional JSON body { status: "done" |
 // "missed" | "na" }; an absent/empty body or an object without `status` means "done"
-// (backward compatible). DELETE clears the mark (either status). All
+// (backward compatible). DELETE clears the mark (any status). All
 // idempotent. `date` is the client's LOCAL calendar date — the server only
 // bounds it to [server UTC date - 60 days, server UTC date + 1 day].
 async function mark(ctx: Ctx, status: CheckStatus | null) {
