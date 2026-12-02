@@ -84,7 +84,7 @@ export function getStats(): DashboardStats {
   ).map((e): RecentEarning => ({
     id: e.id,
     points: e.points,
-    title: earningTitle(e.description),
+    title: earningTitle(e.description, e.source_id),
     at: e.occurred_at ?? e.created_at,
   }));
 

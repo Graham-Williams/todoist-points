@@ -53,7 +53,25 @@ test("recentEarnings[].at uses occurred_at when set, else created_at (habit rows
     .prepare(`SELECT created_at, occurred_at FROM ledger WHERE description = 'Habit: Stretch'`)
     .get() as { created_at: string; occurred_at: string | null };
   assert.equal(habitRow.occurred_at, null);
-  assert.equal(stretch.title, "Habit: Stretch");
+  assert.equal(stretch.title, "Habit: Stretch (2026-11-27)");
   assert.equal(stretch.at, habitRow.created_at);
   assert.match(stretch.at, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+});
+
+test("a habit ticked or missed for a past day shows that day in its recent-earnings title", () => {
+  const read = createHabit("Read", 5);
+  const floss = createHabit("Floss", 4, null, 3);
+  // Ticked today (the row is created now), but for days in the past.
+  setHabitStatus(read.id, "2026-11-25", "done");
+  setHabitStatus(floss.id, "2026-11-24", "missed");
+  const titles = q.getStats().recentEarnings.map((e) => [e.title, e.points]);
+  assert.deepEqual(titles, [
+    ["Missed habit: Floss (2026-11-24)", -3],
+    ["Habit: Read (2026-11-25)", 5],
+  ]);
+  // The stored description is unchanged: the date is derived at read time.
+  assert.deepEqual(
+    getDb().prepare(`SELECT description FROM ledger ORDER BY id`).all().map((r) => (r as { description: string }).description),
+    ["Habit: Read", "Missed habit: Floss"]
+  );
 });

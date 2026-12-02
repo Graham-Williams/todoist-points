@@ -46,7 +46,7 @@ test("ticking a habit earns its points as a normal earn row; unticking removes i
     ledgerRows().map(({ type, points, source_id, description }) => ({ type, points, source_id, description })),
     [{ type: "earn", points: 5, source_id: `habit:${a}:${D}`, description: "Habit: Stretch" }]
   );
-  assert.equal(q.getStats().recentEarnings[0].title, "Habit: Stretch");
+  assert.equal(q.getStats().recentEarnings[0].title, `Habit: Stretch (${D})`);
   // Idempotent mark.
   h.setHabitStatus(a, D, "done");
   assert.equal(ledgerRows().length, 1);
