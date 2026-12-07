@@ -93,7 +93,10 @@ test("niceTicks: round steps that cover the data, crossing zero when it does", (
   // A flat series still gets a usable range.
   const flat = niceTicks(50, 50);
   assert.ok(flat[0] < 50 && flat[flat.length - 1] > 50);
-  assert.deepEqual(niceTicks(0, 0), [-1, -0.5, 0, 0.5, 1]);
+  assert.deepEqual(niceTicks(0, 0), [-1, 0, 1]);
+  // Small ranges never get fractional ticks (balances are whole numbers).
+  assert.ok(niceTicks(0, 2).every(Number.isInteger));
+  assert.ok(niceTicks(5, 5).every(Number.isInteger));
 });
 
 test("formatTick: full under 10,000, compact above, real minus sign", () => {

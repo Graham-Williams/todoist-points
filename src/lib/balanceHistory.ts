@@ -92,7 +92,7 @@ export function endOfDayBalances(
   return out;
 }
 
-// Round, evenly spaced axis ticks (steps of 1, 2 or 5 x 10^k) covering
+// Round, evenly spaced whole-number axis ticks (steps of 1, 2 or 5 x 10^k) covering
 // [min, max], about `target` of them. The first and last tick bound the data.
 export function niceTicks(min: number, max: number, target = 4): number[] {
   if (min > max) [min, max] = [max, min];
@@ -111,6 +111,8 @@ export function niceTicks(min: number, max: number, target = 4): number[] {
     const s = m * mag;
     if (Math.abs(span(s) - target) <= Math.abs(span(step) - target)) step = s;
   }
+  // Balances are whole numbers, so never a fractional tick.
+  step = Math.max(1, step);
   const lo = Math.floor(min / step) * step;
   const hi = Math.ceil(max / step) * step;
   const ticks: number[] = [];
