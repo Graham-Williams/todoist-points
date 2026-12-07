@@ -1,8 +1,9 @@
-import { getStats } from "@/lib/queries";
+import { getBalanceHistory, getStats } from "@/lib/queries";
 import { formatPoints, formatSignedPoints } from "@/lib/points";
 import DashboardRefresh from "./DashboardRefresh";
 import EarningControls from "./EarningControls";
 import BalanceCard from "./BalanceCard";
+import BalanceChart from "./BalanceChart";
 import LocalTime from "./LocalTime";
 
 export const dynamic = "force-dynamic";
@@ -33,6 +34,8 @@ export default function DashboardPage() {
         <StatCard label="Net earned" value={stats.netEarned} accent="text-sky-400" />
         <StatCard label="Total spent" value={stats.totalSpent} accent="text-rose-400" />
       </div>
+
+      <BalanceChart points={getBalanceHistory()} />
 
       <section>
         <h2 className="mb-3 text-lg font-semibold">Recent earnings/losses</h2>
