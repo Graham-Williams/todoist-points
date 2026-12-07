@@ -1,3 +1,4 @@
+import { toBalancePoints, type BalancePoint } from "./balanceHistory";
 import { getDb } from "./db";
 import { earningTitle } from "./earningSource";
 import { applyOrder } from "./order";
@@ -107,6 +108,101 @@ export function getStats(): DashboardStats {
     recentEarnings,
     history,
   };
+}
+
+// When a stored timestamp happened, as a Julian day number, so rows sort by
+// real time whatever format they were stored in: SQLite's `YYYY-MM-DD
+// HH:MM:SS` (UTC) and ISO with `Z`, an offset or a 6-digit fraction all parse
+// (a plain string sort would put "…T09:00Z" after "… 10:00:00" on the same
+// day). julianday() returns NULL for junk, so a ledger row falls back to
+// created_at. The same rule as RecentEarning.at: occurred_at ?? created_at.
+const LEDGER_JD = `COALESCE(julianday(occurred_at), julianday(created_at))`;
+const JD_UNIX_EPOCH = 2440587.5;
+const DAY_MS = 86400000;
+
+// The balance over time for the dashboard chart: every ledger row (earnings,
+// penalties, redemptions) and every balance adjustment, in time order, as
+// running-balance points (see balanceHistory.ts). The last point's balance
+// equals getBalance(). Ties keep a stable order (ledger before adjustments,
+// then id).
+export function getBalanceHistory(): BalancePoint[] {
+  const rows = getDb()
+    .prepare(
+      `SELECT jd, delta FROM (
+         SELECT ${LEDGER_JD} AS jd, points AS delta, 0 AS k, id FROM ledger
+         UNION ALL
+         SELECT julianday(created_at) AS jd, delta, 1 AS k, id FROM balance_adjustments
+       ) ORDER BY jd, k, id`
+    )
+    .all() as { jd: number | null; delta: number }[];
+  return toBalancePoints(
+    rows.map((r) => ({
+      ms: r.jd === null ? null : Math.round((r.jd - JD_UNIX_EPOCH) * DAY_MS),
+      delta: r.delta,
+    }))
+  );
+}
+
+// One row of the dashboard's combined activity list: an earning/loss (shown
+// like Recent earnings/losses) or a redemption/adjustment (shown like
+// Spending & adjustments).
+export type ActivityItem =
+  | { kind: "earn"; earning: RecentEarning }
+  | { kind: "history"; history: HistoryEntry };
+
+export const ACTIVITY_LIMIT = 40;
+
+// The newest `limit` items across earn rows (points != 0, as in Recent
+// earnings/losses), redemptions and balance adjustments, newest first by when
+// each happened (earnings: occurred_at ?? created_at; the others:
+// created_at), compared as real times across timestamp formats.
+export function getActivity(limit: number = ACTIVITY_LIMIT): ActivityItem[] {
+  const rows = getDb()
+    .prepare(
+      `SELECT * FROM (
+         SELECT 'earn' AS kind, id, points, description, source_id,
+                COALESCE(occurred_at, created_at) AS at, ${LEDGER_JD} AS jd, 0 AS k
+           FROM ledger WHERE type = 'earn' AND points != 0
+         UNION ALL
+         SELECT 'redeem', id, points, description, NULL, created_at,
+                julianday(created_at), 1
+           FROM ledger WHERE type = 'redeem'
+         UNION ALL
+         SELECT 'adjust', id, delta, note, NULL, created_at, julianday(created_at), 2
+           FROM balance_adjustments
+       ) ORDER BY jd DESC, k, id DESC
+       LIMIT ?`
+    )
+    .all(limit) as {
+    kind: "earn" | "redeem" | "adjust";
+    id: number;
+    points: number;
+    description: string | null;
+    source_id: string | null;
+    at: string;
+  }[];
+  return rows.map((r): ActivityItem =>
+    r.kind === "earn"
+      ? {
+          kind: "earn",
+          earning: {
+            id: r.id,
+            points: r.points,
+            title: earningTitle(r.description, r.source_id),
+            at: r.at,
+          },
+        }
+      : {
+          kind: "history",
+          history: {
+            kind: r.kind,
+            id: r.id,
+            points: r.points,
+            description: r.description,
+            created_at: r.at,
+          },
+        }
+  );
 }
 
 // THE balance. Every balance shown or checked anywhere (dashboard, rewards

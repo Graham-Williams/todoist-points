@@ -33,11 +33,12 @@ export async function GET(req: Request) {
   }
 }
 
-// POST { name, points, description?, penalty? }: add a habit. name is trimmed,
-// 1–100 chars; points is an integer in [1, 100000]; description is optional
-// text (trimmed, at most 500 chars, blank -> none); penalty (points lost when
-// marked missed) is optional: absent/null/0 = none, else an integer in
-// [1, 100000].
+// POST { name, points, description?, penalty?, counts_toward_bonus? }: add a
+// habit. name is trimmed, 1–100 chars; points is an integer in [1, 100000];
+// description is optional text (trimmed, at most 500 chars, blank -> none);
+// penalty (points lost when marked missed) is optional: absent/null/0 = none,
+// else an integer in [1, 100000]; counts_toward_bonus is an optional boolean
+// (default true).
 export async function POST(req: Request) {
   try {
     const body = await req.json().catch(() => null);
@@ -45,10 +46,16 @@ export async function POST(req: Request) {
     if (!parsed.ok) {
       return NextResponse.json({ error: parsed.error }, { status: 400 });
     }
-    const { name, points, description, penalty } = parsed.value;
+    const { name, points, description, penalty, counts_toward_bonus } = parsed.value;
     return NextResponse.json({
       ok: true,
-      habit: createHabit(name!, points!, description ?? null, penalty ?? null),
+      habit: createHabit(
+        name!,
+        points!,
+        description ?? null,
+        penalty ?? null,
+        counts_toward_bonus ?? true
+      ),
     });
   } catch (err) {
     console.error(err);

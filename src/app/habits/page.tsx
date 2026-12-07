@@ -11,6 +11,7 @@ interface Habit {
   description: string | null;
   points: number;
   penalty: number | null; // points lost when marked not done
+  counts_toward_bonus: boolean; // required for the all-habits bonus
 }
 
 type Status = "done" | "missed" | "na";
@@ -99,6 +100,7 @@ export default function HabitsPage() {
   const [points, setPoints] = useState("5");
   const [hasPenalty, setHasPenalty] = useState(false);
   const [penalty, setPenalty] = useState("5");
+  const [countsTowardBonus, setCountsTowardBonus] = useState(true);
   const [adding, setAdding] = useState(false);
 
   // Inline edit of one habit (name / description / points).
@@ -108,6 +110,7 @@ export default function HabitsPage() {
   const [editPoints, setEditPoints] = useState("");
   const [editHasPenalty, setEditHasPenalty] = useState(false);
   const [editPenalty, setEditPenalty] = useState("");
+  const [editCounts, setEditCounts] = useState(true);
   const [savingEdit, setSavingEdit] = useState(false);
 
   // Remove (two-step confirm) and bonus edit.
@@ -245,7 +248,13 @@ export default function HabitsPage() {
       const res = await fetch("/api/habits", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, description, points: n, penalty: p }),
+        body: JSON.stringify({
+          name,
+          description,
+          points: n,
+          penalty: p,
+          counts_toward_bonus: countsTowardBonus,
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error ?? "Failed to add habit");
@@ -254,6 +263,7 @@ export default function HabitsPage() {
       setPoints("5");
       setHasPenalty(false);
       setPenalty("5");
+      setCountsTowardBonus(true);
       await load();
     } catch (err) {
       setError((err as Error).message);
@@ -271,9 +281,11 @@ export default function HabitsPage() {
     setEditPoints(String(h.points));
     setEditHasPenalty(h.penalty != null);
     setEditPenalty(String(h.penalty ?? h.points));
+    setEditCounts(h.counts_toward_bonus);
   }
 
-  async function saveEdit(id: number) {
+  async function saveEdit(h: Habit) {
+    const id = h.id;
     const n = Number(editPoints);
     if (!editName.trim() || editPoints.trim() === "" || !Number.isInteger(n) || n < 1 || n > 100000) {
       setError("Enter a name and a whole number of points (1–100000).");
@@ -295,12 +307,21 @@ export default function HabitsPage() {
           description: editDescription,
           points: n,
           penalty: p, // null clears it
+          counts_toward_bonus: editCounts,
+          // Lets the server recompute today's bonus at once if the flag
+          // changed (past days are left as they are).
+          today: localDateStr(new Date()),
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error ?? "Failed to save habit");
       setEditingId(null);
       await load();
+      if (editCounts !== h.counts_toward_bonus) {
+        // Today's bonus may have been awarded or revoked: refresh the
+        // balance everywhere else.
+        window.dispatchEvent(new CustomEvent("todoist:synced"));
+      }
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -430,8 +451,9 @@ export default function HabitsPage() {
         Tap a day once to mark a habit done (earns its points), again to mark
         it not done (loses points if the habit has a penalty), again to mark it
         N/A for days it doesn&apos;t apply (no points either way), and again to
-        clear it. Mark every habit done in a day (N/A ones aside) to earn the
-        bonus too{bonusPoints === 0 ? " (currently off)" : ""}.
+        clear it. Mark every habit that counts toward the bonus done in a day
+        (N/A ones aside; habits marked &ldquo;No bonus&rdquo; are left out) to
+        earn the bonus too{bonusPoints === 0 ? " (currently off)" : ""}.
       </p>
 
       {loading && <p className="text-slate-500">Loading…</p>}
@@ -528,9 +550,15 @@ export default function HabitsPage() {
                             disabled={savingEdit}
                             compact
                           />
+                          <BonusField
+                            checked={editCounts}
+                            onCheckedChange={setEditCounts}
+                            disabled={savingEdit}
+                            compact
+                          />
                           <div className="mt-2 flex flex-wrap items-center gap-2">
                             <button
-                              onClick={() => saveEdit(h.id)}
+                              onClick={() => saveEdit(h)}
                               disabled={savingEdit}
                               className="rounded-md bg-emerald-600 px-2.5 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-40 sm:py-1"
                             >
@@ -547,6 +575,8 @@ export default function HabitsPage() {
                           <p className="mt-1 text-xs text-slate-500">
                             New points and penalties apply to future ticks;
                             points already earned or lost stay as they were.
+                            A bonus change applies from today; past days keep
+                            their bonus.
                           </p>
                         </div>
                       </div>
@@ -587,6 +617,14 @@ export default function HabitsPage() {
                                 </span>
                               )}
                             </span>
+                            {!h.counts_toward_bonus && (
+                              <span
+                                title="Not required for the all-habits bonus"
+                                className="whitespace-nowrap rounded-full border border-slate-700 px-1.5 py-px text-[10px] text-slate-400"
+                              >
+                                No bonus
+                              </span>
+                            )}
                             <button
                               onClick={() => startEdit(h)}
                               className="text-xs text-slate-600 hover:text-emerald-400"
@@ -744,6 +782,11 @@ export default function HabitsPage() {
           onValueChange={setPenalty}
           disabled={adding}
         />
+        <BonusField
+          checked={countsTowardBonus}
+          onCheckedChange={setCountsTowardBonus}
+          disabled={adding}
+        />
         <button
           type="submit"
           disabled={adding}
@@ -807,6 +850,35 @@ function PenaltyField({
           <span className="text-xs text-slate-400">pts</span>
         </span>
       )}
+    </div>
+  );
+}
+
+// "Counts toward the daily bonus" checkbox (ticked by default). Unticked, the
+// habit still earns and loses its own points but isn't required for the bonus.
+function BonusField({
+  checked,
+  onCheckedChange,
+  disabled,
+  compact = false,
+}: {
+  checked: boolean;
+  onCheckedChange: (on: boolean) => void;
+  disabled: boolean;
+  compact?: boolean;
+}) {
+  return (
+    <div className={compact ? "mt-2" : "w-full sm:w-auto sm:pb-1.5"}>
+      <label className="flex items-center gap-2 text-sm text-slate-300 sm:text-xs">
+        <input
+          type="checkbox"
+          checked={checked}
+          onChange={(e) => onCheckedChange(e.target.checked)}
+          disabled={disabled}
+          className="h-4 w-4 accent-amber-400"
+        />
+        Counts toward the daily bonus
+      </label>
     </div>
   );
 }

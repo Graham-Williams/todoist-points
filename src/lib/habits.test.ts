@@ -674,3 +674,135 @@ test("PUT check body accepts status na; GET carries na with points null", async 
   const del = await checks.DELETE(new Request("http://localhost"), ctx(String(a), today));
   assert.deepEqual(await del.json(), { ok: true, status: null, done: false, bonus: false, newBalance: 7 });
 });
+
+// ---- counts_toward_bonus (habits left out of the all-habits bonus) ----------
+
+function bonusRows() {
+  return ledgerRows().filter((l) => l.source_id.startsWith("habit-bonus:")).map((l) => l.source_id);
+}
+
+test("habits count toward the bonus by default; the flag reads back as a boolean", () => {
+  assert.equal(h.createHabit("A", 1).counts_toward_bonus, true);
+  assert.equal(h.createHabit("B", 1, null, null, false).counts_toward_bonus, false);
+  assert.deepEqual(h.getActiveHabits().map((x) => x.counts_toward_bonus), [true, false]);
+});
+
+test("a habit that doesn't count: bonus awarded without it, and it still earns and loses its own points", () => {
+  const a = habit("Stretch", 5);
+  const b = penaltyHabit("Floss", 4, 3);
+  h.updateHabit(b, { counts_toward_bonus: false });
+  // b not marked at all: a alone completes the bonus.
+  const r = h.setHabitStatus(a, D, "done");
+  assert.equal(r.found && r.bonus, true);
+  assert.equal(q.getBalance(), 5 + 10);
+  // b missed (penalised) doesn't block it, but still loses its penalty.
+  const r2 = h.setHabitStatus(b, D, "missed");
+  assert.equal(r2.found && r2.bonus, true);
+  assert.equal(q.getBalance(), 5 + 10 - 3);
+  // b done earns its points as normal.
+  h.setHabitStatus(b, D, "done");
+  assert.equal(q.getBalance(), 5 + 10 + 4);
+  // A counting habit still blocks it.
+  const r3 = h.setHabitStatus(a, D, "missed");
+  assert.equal(r3.found && r3.bonus, false);
+  assert.deepEqual(bonusRows(), []);
+});
+
+test("when no habit counts toward the bonus, there is no bonus", () => {
+  const a = habit("Stretch", 5);
+  const b = habit("Read", 7);
+  h.updateHabit(a, { counts_toward_bonus: false });
+  h.updateHabit(b, { counts_toward_bonus: false });
+  h.setHabitStatus(a, D, "done");
+  const r = h.setHabitStatus(b, D, "done");
+  assert.equal(r.found && r.bonus, false);
+  assert.equal(q.getBalance(), 12);
+  assert.deepEqual(bonusRows(), []);
+});
+
+test("toggling the flag with `today` recomputes today's bonus at once; past dates are left alone", () => {
+  const PAST = "2026-11-19";
+  const a = habit("Stretch", 5);
+  const b = habit("Read", 7);
+  // Past day: only a done, so no bonus. Today (D): a done, b not.
+  h.setHabitStatus(a, PAST, "done");
+  h.setHabitStatus(a, D, "done");
+  assert.deepEqual(bonusRows(), []);
+
+  // b stops counting: today's bonus is awarded immediately...
+  const off = h.editHabit(b, { counts_toward_bonus: false }, D);
+  assert.equal(off?.habit.counts_toward_bonus, false);
+  assert.equal(off?.bonus, true);
+  assert.equal(off?.newBalance, 5 + 5 + 10);
+  // ...but the past date is not recomputed.
+  assert.deepEqual(bonusRows(), [`habit-bonus:${D}`]);
+
+  // Setting the same value again changes nothing and recomputes nothing.
+  assert.equal(h.editHabit(b, { counts_toward_bonus: false }, D)?.bonus, null);
+  // Editing another field with `today` doesn't recompute either.
+  assert.equal(h.editHabit(b, { points: 8 }, D)?.bonus, null);
+
+  // A later mark change on the past date recomputes it with the current flags.
+  h.setHabitStatus(a, PAST, null);
+  h.setHabitStatus(a, PAST, "done");
+  assert.deepEqual(bonusRows().sort(), [`habit-bonus:${PAST}`, `habit-bonus:${D}`]);
+
+  // b counts again: today's bonus is revoked (b isn't done); the past one stays.
+  const on = h.editHabit(b, { counts_toward_bonus: true }, D);
+  assert.equal(on?.bonus, false);
+  assert.equal(on?.newBalance, 5 + 5 + 10);
+  assert.deepEqual(bonusRows(), [`habit-bonus:${PAST}`]);
+});
+
+test("toggling the flag without `today` changes no bonus", () => {
+  const a = habit("Stretch", 5);
+  const b = habit("Read", 7);
+  h.setHabitStatus(a, D, "done");
+  const r = h.editHabit(b, { counts_toward_bonus: false });
+  assert.equal(r?.bonus, null);
+  assert.deepEqual(bonusRows(), []);
+  assert.equal(h.editHabit(99999, { counts_toward_bonus: false }, D), null);
+});
+
+test("POST/PATCH /api/habits validate counts_toward_bonus strictly; PATCH recomputes today's bonus", async () => {
+  const today = utcDateStr(new Date());
+  const made = await (await list.POST(json("POST", { name: "Floss", points: 5, counts_toward_bonus: false }))).json();
+  assert.equal(made.habit.counts_toward_bonus, false);
+  const dflt = await (await list.POST(json("POST", { name: "Read", points: 5 }))).json();
+  assert.equal(dflt.habit.counts_toward_bonus, true);
+  for (const bad of ["true", 1, 0, null, "yes", []]) {
+    assert.equal(
+      (await list.POST(json("POST", { name: "Ok", points: 5, counts_toward_bonus: bad }))).status,
+      400, JSON.stringify(bad)
+    );
+  }
+
+  // Read counts and isn't done today; Floss doesn't count and is done.
+  const read = dflt.habit.id as number;
+  const floss = made.habit.id as number;
+  db().prepare(`UPDATE habits SET created_at = '2000-01-01 00:00:00'`).run();
+  h.setHabitStatus(floss, today, "done");
+  const patch = (body: unknown) => one.PATCH(json("PATCH", body), { params: Promise.resolve({ id: String(read) }) });
+  for (const bad of [
+    { counts_toward_bonus: "false" }, { counts_toward_bonus: 0 }, { counts_toward_bonus: null },
+    { counts_toward_bonus: false, today: "2026-13-01" }, { counts_toward_bonus: false, today: "2000-01-01" },
+    { counts_toward_bonus: false, today: 20261120 },
+  ]) {
+    assert.equal((await patch(bad)).status, 400, JSON.stringify(bad));
+  }
+  // Turning Read off with today: no counting habit remains -> still no bonus.
+  let res = await (await patch({ counts_toward_bonus: false, today })).json();
+  assert.deepEqual([res.habit.counts_toward_bonus, res.bonus, res.newBalance], [false, false, 5]);
+  // Floss back on (it's done): today's bonus is awarded.
+  res = await (await one.PATCH(json("PATCH", { counts_toward_bonus: true, today }), { params: Promise.resolve({ id: String(floss) }) })).json();
+  assert.deepEqual([res.habit.counts_toward_bonus, res.bonus, res.newBalance], [true, true, 15]);
+  // A plain edit reports bonus null.
+  res = await (await patch({ points: 6 })).json();
+  assert.deepEqual([res.habit.points, res.bonus, res.newBalance], [6, null, 15]);
+  // GET returns the flag.
+  const week = await (await list.GET(new Request(`http://localhost/api/habits?from=${today}&to=${today}`))).json();
+  assert.deepEqual(
+    week.habits.map((x: { name: string; counts_toward_bonus: boolean }) => [x.name, x.counts_toward_bonus]),
+    [["Floss", true], ["Read", false]]
+  );
+});
