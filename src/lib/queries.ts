@@ -143,6 +143,68 @@ export function getBalanceHistory(): BalancePoint[] {
   );
 }
 
+// One row of the dashboard's combined activity list: an earning/loss (shown
+// like Recent earnings/losses) or a redemption/adjustment (shown like
+// Spending & adjustments).
+export type ActivityItem =
+  | { kind: "earn"; earning: RecentEarning }
+  | { kind: "history"; history: HistoryEntry };
+
+export const ACTIVITY_LIMIT = 40;
+
+// The newest `limit` items across earn rows (points != 0, as in Recent
+// earnings/losses), redemptions and balance adjustments, newest first by when
+// each happened (earnings: occurred_at ?? created_at; the others:
+// created_at), compared as real times across timestamp formats.
+export function getActivity(limit: number = ACTIVITY_LIMIT): ActivityItem[] {
+  const rows = getDb()
+    .prepare(
+      `SELECT * FROM (
+         SELECT 'earn' AS kind, id, points, description, source_id,
+                COALESCE(occurred_at, created_at) AS at, ${LEDGER_JD} AS jd, 0 AS k
+           FROM ledger WHERE type = 'earn' AND points != 0
+         UNION ALL
+         SELECT 'redeem', id, points, description, NULL, created_at,
+                julianday(created_at), 1
+           FROM ledger WHERE type = 'redeem'
+         UNION ALL
+         SELECT 'adjust', id, delta, note, NULL, created_at, julianday(created_at), 2
+           FROM balance_adjustments
+       ) ORDER BY jd DESC, k, id DESC
+       LIMIT ?`
+    )
+    .all(limit) as {
+    kind: "earn" | "redeem" | "adjust";
+    id: number;
+    points: number;
+    description: string | null;
+    source_id: string | null;
+    at: string;
+  }[];
+  return rows.map((r): ActivityItem =>
+    r.kind === "earn"
+      ? {
+          kind: "earn",
+          earning: {
+            id: r.id,
+            points: r.points,
+            title: earningTitle(r.description, r.source_id),
+            at: r.at,
+          },
+        }
+      : {
+          kind: "history",
+          history: {
+            kind: r.kind,
+            id: r.id,
+            points: r.points,
+            description: r.description,
+            created_at: r.at,
+          },
+        }
+  );
+}
+
 // THE balance. Every balance shown or checked anywhere (dashboard, rewards
 // page, redeem check, review/ledger/habit responses) goes through here so the
 // two sources can't drift: every ledger row plus every manual adjustment.
