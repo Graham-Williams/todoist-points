@@ -2,7 +2,8 @@
 // missed, which earns nothing — or, for a habit with a penalty, LOSES that many
 // points — or mark it N/A ('na': the habit doesn't apply that day, so no points,
 // no penalty, and it doesn't count toward the bonus); mark every applicable
-// habit done for a date to also earn the all-habits bonus.
+// habit that counts toward the bonus done for a date to also earn the
+// all-habits bonus.
 //
 // Dates are client-local `YYYY-MM-DD` strings (validated by the routes, see
 // src/lib/dates.ts). Habit, penalty and bonus points are ordinary 'earn'
@@ -33,9 +34,19 @@ export interface Habit {
   // Points lost when marked missed; null = no penalty.
   penalty: number | null;
   created_at: string;
+  // Whether the habit is required for the all-habits bonus (stored as 0/1).
+  // A habit that doesn't count still earns and loses its own points.
+  counts_toward_bonus: boolean;
 }
 
-const HABIT_COLS = `id, name, description, points, penalty, created_at`;
+const HABIT_COLS = `id, name, description, points, penalty, created_at, counts_toward_bonus`;
+
+type HabitRow = Omit<Habit, "counts_toward_bonus"> & { counts_toward_bonus: number };
+
+const toHabit = (row: HabitRow): Habit => ({
+  ...row,
+  counts_toward_bonus: row.counts_toward_bonus !== 0,
+});
 
 export interface HabitWeek {
   habits: Habit[];
@@ -77,8 +88,8 @@ export function getActiveHabits(): Habit[] {
       `SELECT ${HABIT_COLS} FROM habits
        WHERE archived_at IS NULL ORDER BY id ASC`
     )
-    .all() as Habit[];
-  return applyOrder(rows, (h) => String(h.id), getOrderMap("habits"));
+    .all() as HabitRow[];
+  return applyOrder(rows.map(toHabit), (h) => String(h.id), getOrderMap("habits"));
 }
 
 function checkName(name: string): string {
@@ -115,26 +126,31 @@ function checkDescription(description: string | null | undefined): string | null
 }
 
 function getHabit(id: number): Habit {
-  return getDb()
-    .prepare(`SELECT ${HABIT_COLS} FROM habits WHERE id = ?`)
-    .get(id) as Habit;
+  return toHabit(
+    getDb().prepare(`SELECT ${HABIT_COLS} FROM habits WHERE id = ?`).get(id) as HabitRow
+  );
 }
 
 export function createHabit(
   name: string,
   points: number,
   description: string | null = null,
-  penalty: number | null = null
+  penalty: number | null = null,
+  countsTowardBonus: boolean = true
 ): Habit {
   const values = [
     checkName(name),
     checkDescription(description),
     checkPoints(points),
     checkPenalty(penalty),
+    countsTowardBonus ? 1 : 0,
   ];
   const id = Number(
     getDb()
-      .prepare(`INSERT INTO habits (name, description, points, penalty) VALUES (?, ?, ?, ?)`)
+      .prepare(
+        `INSERT INTO habits (name, description, points, penalty, counts_toward_bonus)
+         VALUES (?, ?, ?, ?, ?)`
+      )
       .run(...values).lastInsertRowid
   );
   return getHabit(id);
@@ -145,13 +161,30 @@ export interface HabitUpdate {
   description?: string | null;
   points?: number;
   penalty?: number | null; // null or 0 clears it
+  counts_toward_bonus?: boolean;
 }
 
-// Edit an active habit's name / description / points / penalty (only the
-// fields given). Points and penalty changes apply to FUTURE marks only: ledger
-// rows already earned or lost keep their value. Returns null if there is no
-// such active habit.
-export function updateHabit(id: number, update: HabitUpdate): Habit | null {
+export interface HabitEditResult {
+  habit: Habit;
+  // Whether `today` has a bonus after the edit, or null when it wasn't
+  // recomputed (no `today` given, or the bonus flag didn't change).
+  bonus: boolean | null;
+  newBalance: number;
+}
+
+// Edit an active habit (only the fields given). Points and penalty changes
+// apply to FUTURE marks only: ledger rows already earned or lost keep their
+// value. Changing counts_toward_bonus doesn't rewrite past bonuses either,
+// except for `today` (the client's local date, validated by the route): when
+// the flag actually changes and `today` is given, that date's bonus is
+// recomputed in the same transaction so the toggle takes effect at once. Any
+// other date picks the new flag up the next time a mark on it changes.
+// Returns null if there is no such active habit.
+export function editHabit(
+  id: number,
+  update: HabitUpdate,
+  today?: string
+): HabitEditResult | null {
   const sets: string[] = [];
   const values: (string | number | null)[] = [];
   if (update.name !== undefined) {
@@ -170,15 +203,35 @@ export function updateHabit(id: number, update: HabitUpdate): Habit | null {
     sets.push("penalty = ?");
     values.push(checkPenalty(update.penalty));
   }
-  const db = getDb();
-  const exists = db
-    .prepare(`SELECT 1 FROM habits WHERE id = ? AND archived_at IS NULL`)
-    .get(id);
-  if (!exists) return null;
-  if (sets.length > 0) {
-    db.prepare(`UPDATE habits SET ${sets.join(", ")} WHERE id = ?`).run(...values, id);
+  if (update.counts_toward_bonus !== undefined) {
+    if (typeof update.counts_toward_bonus !== "boolean") {
+      throw new RangeError("counts_toward_bonus must be a boolean");
+    }
+    sets.push("counts_toward_bonus = ?");
+    values.push(update.counts_toward_bonus ? 1 : 0);
   }
-  return getHabit(id);
+  const db = getDb();
+  const tx = db.transaction((): HabitEditResult | null => {
+    const before = db
+      .prepare(`SELECT counts_toward_bonus FROM habits WHERE id = ? AND archived_at IS NULL`)
+      .get(id) as { counts_toward_bonus: number } | undefined;
+    if (!before) return null;
+    if (sets.length > 0) {
+      db.prepare(`UPDATE habits SET ${sets.join(", ")} WHERE id = ?`).run(...values, id);
+    }
+    const habit = getHabit(id);
+    const flagChanged =
+      update.counts_toward_bonus !== undefined &&
+      habit.counts_toward_bonus !== (before.counts_toward_bonus !== 0);
+    const bonus = flagChanged && today !== undefined ? recomputeBonus(today) : null;
+    return { habit, bonus, newBalance: getBalance() };
+  });
+  return tx();
+}
+
+// editHabit without the bonus recompute, for callers that only need the habit.
+export function updateHabit(id: number, update: HabitUpdate): Habit | null {
+  return editHabit(id, update)?.habit ?? null;
 }
 
 // Soft delete. Past checks, bonuses and ledger rows are left exactly as they
@@ -300,7 +353,8 @@ export function setHabitStatus(
 }
 
 // Award or revoke the all-habits bonus for one date. Eligible habits are the
-// active ones created on or before that date, minus any marked 'na' for it;
+// active ones that count toward the bonus (counts_toward_bonus = 1) and were
+// created on or before that date, minus any marked 'na' for it;
 // at least one must remain and every one must be marked 'done' (a 'missed' or
 // unmarked habit blocks the bonus; all-N/A means no bonus). NOTE: created_at is a UTC
 // timestamp while `date` is the user's local date, so a habit added late in a
@@ -316,7 +370,8 @@ function recomputeBonus(date: string): boolean {
        FROM habits h
        LEFT JOIN habit_checks c
          ON c.habit_id = h.id AND c.date = ?
-       WHERE h.archived_at IS NULL AND date(h.created_at) <= ?
+       WHERE h.archived_at IS NULL AND h.counts_toward_bonus = 1
+         AND date(h.created_at) <= ?
          AND c.status IS NOT 'na'`
     )
     .get(date, date) as { eligible: number; checked: number };

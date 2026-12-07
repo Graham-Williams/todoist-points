@@ -109,7 +109,10 @@ export function initSchema(db: Database.Database) {
     -- description and penalty were added after the first preview shipped:
     -- older DBs get them from addColumnIfMissing below, so keep them LAST here,
     -- in the same order, to match. penalty: points lost when the habit is
-    -- marked missed (NULL = no penalty).
+    -- marked missed (NULL = no penalty). counts_toward_bonus: 1 = the habit
+    -- is required for the all-habits bonus (the default, so habits from before
+    -- the column existed keep counting), 0 = it earns/loses its own points
+    -- but is left out of the bonus.
     CREATE TABLE IF NOT EXISTS habits (
       id          INTEGER PRIMARY KEY AUTOINCREMENT,
       name        TEXT NOT NULL,
@@ -117,7 +120,8 @@ export function initSchema(db: Database.Database) {
       created_at  TEXT NOT NULL DEFAULT (datetime('now')),
       archived_at TEXT,
       description TEXT,
-      penalty     INTEGER
+      penalty     INTEGER,
+      counts_toward_bonus INTEGER NOT NULL DEFAULT 1
     );
 
     -- One row per habit marked on a client-local calendar date (YYYY-MM-DD).
@@ -157,6 +161,7 @@ export function initSchema(db: Database.Database) {
   addColumnIfMissing(db, "habits", "penalty", "INTEGER");
   addColumnIfMissing(db, "rewards", "description", "TEXT");
   addColumnIfMissing(db, "ledger", "occurred_at", "TEXT");
+  addColumnIfMissing(db, "habits", "counts_toward_bonus", "INTEGER NOT NULL DEFAULT 1");
 }
 
 function addColumnIfMissing(

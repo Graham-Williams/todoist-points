@@ -1,7 +1,7 @@
 // Migration tests: a DB created by the first habits preview (before
 // habits.description and habit_checks.status existed), by the release before
-// habits.penalty, by one before rewards.description, or by one before
-// ledger.occurred_at, gains the new columns on init, keeps its rows, and ends
+// habits.penalty, by one before rewards.description, by one before
+// ledger.occurred_at, or by one before habits.counts_toward_bonus, gains the new columns on init, keeps its rows, and ends
 // up with the same schema as a fresh DB.
 import "../test-support/hooks.ts";
 import { test } from "node:test";
@@ -42,6 +42,7 @@ test("old-shape habit tables migrate additively and match a fresh DB", () => {
   assert.equal(habit.points, 5);
   assert.equal(habit.description, null);
   assert.equal(habit.penalty, null);
+  assert.equal(habit.counts_toward_bonus, 1);
   const check = db.prepare(`SELECT * FROM habit_checks`).get() as Record<string, unknown>;
   assert.deepEqual(
     { habit_id: check.habit_id, date: check.date, ledger_id: check.ledger_id, status: check.status },
@@ -143,6 +144,38 @@ test("a DB from before ledger.occurred_at gains it (NULL) and keeps its rows and
     const fresh = new Database(":memory:");
     initSchema(fresh);
     assert.deepEqual(columns(old, "ledger"), columns(fresh, "ledger"));
+  } finally {
+    old.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a DB from before habits.counts_toward_bonus gains it (1: existing habits keep counting)", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "todoist-points-mig-"));
+  const old = new Database(path.join(dir, "old.db"));
+  try {
+    old.exec(`
+      CREATE TABLE habits (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, points INTEGER NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')), archived_at TEXT, description TEXT,
+        penalty INTEGER);
+      INSERT INTO habits (name, points, description, penalty) VALUES ('Floss', 4, 'night', 2);
+    `);
+    initSchema(old);
+    initSchema(old);
+    assert.deepEqual(
+      old.prepare(`SELECT name, points, description, penalty, counts_toward_bonus FROM habits`).get(),
+      { name: "Floss", points: 4, description: "night", penalty: 2, counts_toward_bonus: 1 }
+    );
+    // New rows default to counting too.
+    old.prepare(`INSERT INTO habits (name, points) VALUES ('Read', 5)`).run();
+    assert.equal(
+      (old.prepare(`SELECT counts_toward_bonus AS c FROM habits WHERE name = 'Read'`).get() as { c: number }).c,
+      1
+    );
+    const fresh = new Database(":memory:");
+    initSchema(fresh);
+    assert.deepEqual(columns(old, "habits"), columns(fresh, "habits"));
   } finally {
     old.close();
     fs.rmSync(dir, { recursive: true, force: true });

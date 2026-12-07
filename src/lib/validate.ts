@@ -44,6 +44,7 @@ export interface HabitInput {
   description?: string | null;
   points?: number;
   penalty?: number | null;
+  counts_toward_bonus?: boolean;
 }
 
 // Validate a habit body for create (all of name + points required, description
@@ -52,7 +53,9 @@ export interface HabitInput {
 // points: integer in [1, 100000]. penalty (points lost when marked missed):
 // null or 0 = no penalty (clears it on edit), else an integer in [1, 100000].
 // An absent penalty is left out of the result (none on create, unchanged on
-// edit).
+// edit). counts_toward_bonus (whether the habit is required for the
+// all-habits bonus): strictly true or false; absent = counts on create,
+// unchanged on edit.
 export function parseHabitInput(
   body: unknown,
   partial: boolean
@@ -99,8 +102,17 @@ export function parseHabitInput(
     }
     value.penalty = penalty === 0 ? null : penalty;
   }
+  if (b.counts_toward_bonus !== undefined) {
+    if (typeof b.counts_toward_bonus !== "boolean") {
+      return { ok: false, error: "counts_toward_bonus must be true or false" };
+    }
+    value.counts_toward_bonus = b.counts_toward_bonus;
+  }
   if (partial && Object.keys(value).length === 0) {
-    return { ok: false, error: "Nothing to update (name, description, points or penalty)" };
+    return {
+      ok: false,
+      error: "Nothing to update (name, description, points, penalty or counts_toward_bonus)",
+    };
   }
   return { ok: true, value };
 }
